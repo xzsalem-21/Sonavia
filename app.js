@@ -1,5 +1,5 @@
 /* SONAVIA · Sonido, imagen y libertad.
-   © Xav.ier Z.P 2026. Todos los derechos reservados.
+   2026 (C) Xavier Z.P. Todos los derechos reservados.
    Reproductor local de música y vídeo. Todo se queda en el dispositivo:
    - Los archivos se leen desde las carpetas que elijas (no se copian).
    - La biblioteca, carátulas, favoritos, historial y posiciones van en IndexedDB.
@@ -804,7 +804,7 @@ function renderNav() {
   $('#bottomNav').innerHTML = NAV.map(([k, l, i]) => `<a href="#/${k}" class="${act(k)}">${ico(i)}<span>${k === 'ajustes' ? 'Ajustes' : l}</span></a>`).join('');
   $('#backBtn').classList.toggle('hide', route().parts.length < 2 && r !== 'buscar');
   const n = S.items.size;
-  $('#sideFoot').innerHTML = `${DEV.kind} · ${n} archivo${n === 1 ? '' : 's'}<br>Todo se queda en este dispositivo.<br><span class="copy">© Xav.ier Z.P 2026</span>`;
+  $('#sideFoot').innerHTML = `${DEV.kind} · ${n} archivo${n === 1 ? '' : 's'}<br>Todo se queda en este dispositivo.<br><span class="copy">2026 (C) Xavier Z.P.</span>`;
 }
 
 let renderToken = 0;
@@ -1164,7 +1164,7 @@ function vSetup() {
     <p class="small muted">${esc(t.note)}</p>${addButtons()}</div>
   <div class="panel"><h3>${ico('files')}Carpetas de este ${DEV.kind.toLowerCase()}</h3>${folderRows(true)}</div>
   ${S.items.size ? `<div class="btn-row"><a class="btn pri" href="#/inicio">${ico('check')}Ir a mi biblioteca</a></div>` : ''}
-  <p class="small dim" style="margin-top:24px;text-align:center">SONAVIA · © Xav.ier Z.P 2026</p>`;
+  <p class="small dim" style="margin-top:24px;text-align:center">SONAVIA · 2026 (C) Xavier Z.P.</p>`;
 }
 
 /* ----------------------------- Configuración ---------------------------- */
@@ -1220,7 +1220,7 @@ function vSettings() {
   <div class="panel"><h3>${ico(DEV.icon)}Este dispositivo</h3>
     <p class="small muted">${DEV.kind} · ${esc(DEV.os)} · ${DEV.standalone ? 'instalada como aplicación' : 'abierta en el navegador'}</p>${capChips()}
     ${S.installEvt ? `<div class="btn-row"><button class="btn pri" data-act="install">${ico('download')}Instalar SONAVIA</button></div>` : (!DEV.standalone ? `<p class="small muted">Para instalarla: ${installHint()}</p>` : '')}
-    <p class="small dim">SONAVIA · Sonido, imagen y libertad. · v1.1<br>© Xav.ier Z.P 2026. Todos los derechos reservados.</p></div>`;
+    <p class="small dim">SONAVIA · Sonido, imagen y libertad. · v1.1<br>2026 (C) Xavier Z.P. Todos los derechos reservados.</p></div>`;
 }
 
 /* ===================== Diálogos, menús y avisos ======================== */

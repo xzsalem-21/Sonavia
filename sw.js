@@ -1,7 +1,7 @@
-/* SONAVIA · © Xav.ier Z.P 2026. Todos los derechos reservados. */
+/* SONAVIA · 2026 (C) Xavier Z.P. Todos los derechos reservados. */
 /* SONAVIA – service worker: guarda la app para usarla sin conexión.
    Los archivos de música y vídeo NUNCA pasan por aquí: se leen directamente del dispositivo. */
-const VERSION = 'sonavia-v1.1.0';
+const VERSION = 'sonavia-v1.1.1';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
 

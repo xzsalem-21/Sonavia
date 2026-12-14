@@ -45,4 +45,4 @@ Inicio con recomendaciones y novedades · Música por artistas, álbumes, cancio
 La carpeta `servidor-local` es opcional: sirve para usarla en tu red sin GitHub (`node servidor-local/server.js`).
 
 ---
-<p align="center">SONAVIA · © Xav.ier Z.P 2026 · Todos los derechos reservados.</p>
+<p align="center">SONAVIA · 2026 (C) Xavier Z.P. · Todos los derechos reservados.</p>
