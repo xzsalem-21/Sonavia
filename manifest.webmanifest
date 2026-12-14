@@ -1,0 +1,24 @@
+{
+  "name": "SONAVIA · Sonido, imagen y libertad.",
+  "short_name": "SONAVIA",
+  "description": "Tu música y tus vídeos desde tus propias carpetas. Sin nube, sin subir nada.",
+  "lang": "es",
+  "start_url": "./#/inicio",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0d0f14",
+  "theme_color": "#0d0f14",
+  "categories": ["music", "entertainment"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "Música", "url": "./#/musica" },
+    { "name": "Vídeos", "url": "./#/videos" },
+    { "name": "Favoritos", "url": "./#/favoritos" }
+  ]
+}

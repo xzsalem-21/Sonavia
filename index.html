@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<!-- SONAVIA · © Xav.ier Z.P 2026. Todos los derechos reservados. -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<meta name="description" content="SONAVIA · Sonido, imagen y libertad. Tu música y tus vídeos, desde tus propias carpetas.">
+<meta name="author" content="Xav.ier Z.P">
+<meta name="copyright" content="© Xav.ier Z.P 2026">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="SONAVIA">
+<title>SONAVIA</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><img src="icons/icon.svg" alt=""><span class="brand-txt"><b>SONAVIA</b><small>Sonido, imagen y libertad.</small></span></div>
+    <nav class="side-nav" id="sideNav"></nav>
+    <div class="side-foot" id="sideFoot"></div>
+  </aside>
+
+  <div id="mainWrap">
+    <header id="topbar">
+      <button class="icon-btn back" id="backBtn" title="Atrás" aria-label="Atrás"></button>
+      <div class="search">
+        <span class="search-ico"></span>
+        <input id="searchInput" type="search" placeholder="Buscar canciones, álbumes, artistas, vídeos…" autocomplete="off">
+      </div>
+      <div id="scanStatus" class="scan-status" hidden></div>
+      <button class="avatar" id="profileBtn" title="Usuario" aria-label="Cambiar usuario"></button>
+    </header>
+    <div id="installBanner" class="banner install" hidden></div>
+    <div id="permBanner" class="banner" hidden></div>
+    <main id="main" tabindex="-1"></main>
+  </div>
+</div>
+
+<!-- Vídeo: expandido o en miniatura flotante -->
+<div id="videoDock" class="hidden">
+  <div class="vd-bar">
+    <span class="vd-title" id="vdTitle"></span>
+    <button class="icon-btn" data-act="vd-mini" title="Minimizar" aria-label="Minimizar"></button>
+    <button class="icon-btn" data-act="vd-full" title="Pantalla completa" aria-label="Pantalla completa"></button>
+    <button class="icon-btn" data-act="vd-close" title="Cerrar vídeo" aria-label="Cerrar vídeo"></button>
+  </div>
+  <video id="videoEl" playsinline preload="metadata"></video>
+</div>
+<audio id="audioEl" preload="metadata"></audio>
+
+<!-- Reproductor persistente -->
+<footer id="player" class="empty">
+  <div class="pl-progress"><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Posición"></div>
+  <div class="pl-left" data-act="open-now">
+    <div class="art sm" id="plArt"></div>
+    <div class="pl-meta"><div class="t" id="plTitle">Nada en reproducción</div><div class="s" id="plSub">Elige una canción o un vídeo</div></div>
+    <button class="icon-btn fav" id="plFav" data-act="fav-cur" aria-label="Favorito"></button>
+  </div>
+  <div class="pl-center">
+    <button class="icon-btn opt" id="plShuffle" data-act="shuffle" title="Aleatorio" aria-label="Aleatorio"></button>
+    <button class="icon-btn" id="plPrev" data-act="prev" title="Anterior" aria-label="Anterior"></button>
+    <button class="icon-btn big" id="plPlay" data-act="toggle" title="Reproducir" aria-label="Reproducir"></button>
+    <button class="icon-btn" id="plNext" data-act="next" title="Siguiente" aria-label="Siguiente"></button>
+    <button class="icon-btn opt" id="plRepeat" data-act="repeat" title="Repetir" aria-label="Repetir"></button>
+  </div>
+  <div class="pl-right">
+    <span class="time" id="plTime">0:00 / 0:00</span>
+    <button class="icon-btn" id="plVideoBtn" data-act="vd-expand" title="Ver vídeo" aria-label="Ver vídeo" hidden></button>
+    <button class="icon-btn" id="plQueue" data-act="queue" title="Cola" aria-label="Cola de reproducción"></button>
+    <button class="icon-btn vol-btn" id="plMute" data-act="mute" aria-label="Silenciar"></button>
+    <input type="range" id="volume" min="0" max="100" value="100" aria-label="Volumen">
+  </div>
+</footer>
+
+<nav id="bottomNav"></nav>
+
+<aside id="queuePanel" class="drawer" hidden></aside>
+<div id="menuLayer" hidden></div>
+<div id="toasts"></div>
+
+<dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+
+<input type="file" id="dirInput" webkitdirectory directory multiple hidden>
+<input type="file" id="filesInput" multiple accept="audio/*,video/*,.mkv,.flac,.opus,.m4a,.m4v" hidden>
+
+<script src="app.js"></script>
+</body>
+</html>
