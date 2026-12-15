@@ -1,0 +1,46 @@
+# SONAVIA · 2026 (C) Xavier Z.P. Todos los derechos reservados.
+name: Compilar APK de Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Meter la app web dentro del APK
+        run: |
+          mkdir -p android/app/src/main/assets/www
+          cp -r index.html styles.css app.js sw.js opfs-worker.js manifest.webmanifest icons android/app/src/main/assets/www/
+      - name: Compilar
+        run: gradle -p android assembleRelease --no-daemon
+      - name: Renombrar
+        run: cp android/app/build/outputs/apk/release/app-release.apk SONAVIA.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SONAVIA-APK
+          path: SONAVIA.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-v2.0.${{ github.run_number }}
+          name: SONAVIA para Android · v2.0.${{ github.run_number }}
+          make_latest: true
+          files: SONAVIA.apk
+          body: |
+            **SONAVIA · Sonido, imagen y libertad.**
+            Descarga SONAVIA.apk desde el móvil Android y ábrelo para instalarlo.
+            2026 (C) Xavier Z.P. Todos los derechos reservados.
