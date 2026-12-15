@@ -1,4 +1,4 @@
-// SONAVIA · © Xav.ier Z.P 2026. Todos los derechos reservados.
+// SONAVIA · 2026 (C) Xavier Z.P. Todos los derechos reservados.
 // SONAVIA – servidor local mínimo (sin dependencias). Solo sirve la app;
 // la música y los vídeos NUNCA pasan por aquí: cada dispositivo lee sus propios archivos.
 //

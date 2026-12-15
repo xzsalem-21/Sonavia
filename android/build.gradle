@@ -1,0 +1,4 @@
+// SONAVIA · 2026 (C) Xavier Z.P. Todos los derechos reservados.
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

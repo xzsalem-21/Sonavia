@@ -1,8 +1,8 @@
 /* SONAVIA · 2026 (C) Xavier Z.P. Todos los derechos reservados. */
 /* SONAVIA – service worker: guarda la app para usarla sin conexión.
    Los archivos de música y vídeo NUNCA pasan por aquí: se leen directamente del dispositivo. */
-const VERSION = 'sonavia-v1.1.1';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest',
+const VERSION = 'sonavia-v2.0.0';
+const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './opfs-worker.js',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
@@ -14,7 +14,8 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/media')) return; // la música y los vídeos nunca se guardan en caché
   // Red primero (para recibir actualizaciones), caché si no hay conexión.
   e.respondWith(fetch(req).then(res => {
     if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }

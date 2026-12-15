@@ -1,0 +1,10 @@
+// SONAVIA · 2026 (C) Xavier Z.P. Todos los derechos reservados.
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "SONAVIA"
+include ':app'

@@ -1,0 +1,48 @@
+// SONAVIA · 2026 (C) Xavier Z.P. Todos los derechos reservados.
+plugins {
+    id 'com.android.application'
+}
+
+def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace = 'com.xavierzp.sonavia'
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = 'com.xavierzp.sonavia'
+        minSdk = 24
+        targetSdk = 34
+        versionCode = runNumber
+        versionName = "2.0.${runNumber}"
+    }
+
+    signingConfigs {
+        sonavia {
+            storeFile = file('sonavia.keystore')
+            storePassword = 'sonavia2026'
+            keyAlias = 'sonavia'
+            keyPassword = 'sonavia2026'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            signingConfig = signingConfigs.sonavia
+        }
+        debug {
+            signingConfig = signingConfigs.sonavia
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+}

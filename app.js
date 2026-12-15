@@ -84,6 +84,9 @@ const IP = {
   playnext: 'M3 10h11v2H3zm0-4h11v2H3zm0 8h7v2H3zm13-1v8l6-4z',
   tag: 'M21.41 11.58l-9-9C12.05 2.22 11.55 2 11 2H4c-1.1 0-2 .9-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58.55 0 1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41 0-.55-.23-1.06-.59-1.42zM5.5 7C4.67 7 4 6.33 4 5.5S4.67 4 5.5 4 7 4.67 7 5.5 6.33 7 5.5 7z',
   download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
+  help: 'M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z',
+  shield: 'M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z',
+  chevron: 'M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z',
   share: 'M16 5l-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11c0 1.1-.9 2-2 2H6a2 2 0 0 1-2-2V10c0-1.11.89-2 2-2h3v2H6v11h12V10h-3V8h3a2 2 0 0 1 2 2z',
 };
 const ico = (n, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}" aria-hidden="true"><path d="${IP[n]}"/></svg>`;
@@ -123,7 +126,7 @@ const DB = {
 };
 
 /* ================================ Estado ================================ */
-const DEFAULT_SETTINGS = { tags: true, thumbs: true, thumbSize: 320, resume: true, autoCategory: true, volume: 1, speed: 1, autoplayVideos: true };
+const DEFAULT_SETTINGS = { keepCopy: 'ask', tags: true, thumbs: true, thumbSize: 320, resume: true, autoCategory: true, volume: 1, speed: 1, autoplayVideos: true };
 const S = {
   folders: [], items: new Map(), files: new Map(),       // id -> File | FileSystemFileHandle
   profiles: [], pid: null,
@@ -149,10 +152,11 @@ const DEV = (() => {
     os, ios, android, tablet, mobile, desktop: !mobile && !tablet,
     kind: tablet ? 'Tablet' : mobile ? 'Móvil' : 'Ordenador',
     icon: tablet ? 'tablet' : mobile ? 'phone' : 'pc',
-    dirPicker: 'showDirectoryPicker' in window,
+    app: !!window.SonaviaAndroid,
+    dirPicker: 'showDirectoryPicker' in window && !window.SonaviaAndroid,
     webkitDir: 'webkitdirectory' in document.createElement('input') && !ios,
     persistentHandles: 'showDirectoryPicker' in window && 'FileSystemHandle' in window,
-    standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+    standalone: !!window.SonaviaAndroid || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
   };
 })();
 
@@ -359,7 +363,7 @@ const Scan = {
         if (!it.cover && covers.has(dirPath)) {
           if (!folderCovers.has(dirPath)) {
             const c = covers.get(dirPath), key = 'f:' + folder.id + '::' + dirPath;
-            folderCovers.set(dirPath, (async () => storeImage(key, c.file || await c.handle.getFile()))());
+            folderCovers.set(dirPath, (async () => { const src = c.file || await c.handle.getFile(); return storeImage(key, src instanceof RemoteFile ? await src.blob() : src); })());
           }
           it.cover = await folderCovers.get(dirPath);
         }
@@ -392,6 +396,7 @@ async function* walkHandle(dir, prefix = '') {
 
 /* --- Añadir carpetas --- */
 async function addFolderPicker() {
+  if (DEV.app) return addFolderAndroid();
   if (!DEV.dirPicker) return addFolderInput();
   let dir;
   try { dir = await window.showDirectoryPicker({ id: 'sonavia', mode: 'read' }); }
@@ -424,15 +429,146 @@ async function onInputFiles(list, fromDir) {
     if (!folder) { folder = { id, name: root, kind: 'session', device: DEV.kind, added: Date.now() }; S.folders.push(folder); }
     folder.status = 'ok';
     await DB.put('folders', { ...folder });
-    await Scan.run(folder, entries, root !== 'Archivos sueltos');
+    await Scan.run(folder, entries, root !== 'Archivos sueltos' && folder.kind !== 'internal');
+    await maybeKeepCopy(folder, entries);
   }
 }
 
+/* --- Copia dentro de SONAVIA (almacenamiento privado, sin permisos) --- */
+const OPFS_OK = !!navigator.storage?.getDirectory && 'Worker' in window;
+const opfsName = id => encodeURIComponent(id);
+async function opfsDir(folderId, create = false) {
+  const root = await navigator.storage.getDirectory();
+  const lib = await root.getDirectoryHandle('biblioteca', { create: true });
+  return lib.getDirectoryHandle(opfsName(folderId), { create });
+}
+const Copier = {
+  w: null, n: 0, cb: new Map(),
+  worker() {
+    if (!this.w) {
+      this.w = new Worker('opfs-worker.js');
+      this.w.onmessage = e => {
+        const c = this.cb.get(e.data.id); if (!c) return;
+        if (e.data.progress != null) return c.p(e.data.progress);
+        this.cb.delete(e.data.id);
+        e.data.error ? c.rej(new Error(e.data.error)) : c.res(e.data);
+      };
+    }
+    return this.w;
+  },
+  copy(dirName, path, file, onp) {
+    return new Promise((res, rej) => { const id = ++this.n; this.cb.set(id, { res, rej, p: onp || (() => { }) }); this.worker().postMessage({ id, dirName, path, file }); });
+  },
+};
+const isMediaName = n => AUDIO_EXT.has(extOf(n)) || VIDEO_EXT.has(extOf(n)) || COVER_RE.test(n);
+async function freeSpace() {
+  const e = await navigator.storage?.estimate?.().catch(() => null);
+  return e ? { free: Math.max(0, e.quota - e.usage), quota: e.quota, usage: e.usage } : null;
+}
+/* Pregunta (según ajuste) y copia los archivos al almacenamiento de SONAVIA */
+async function maybeKeepCopy(folder, entries) {
+  if (!OPFS_OK || S.settings.keepCopy === 'never') return;
+  const list = entries.filter(e => e.file && isMediaName(e.name));
+  if (!list.length) return;
+  const total = list.reduce((s, e) => s + e.file.size, 0);
+  const sp = await freeSpace();
+  if (folder.kind !== 'internal' && S.settings.keepCopy === 'ask') {
+    const r = await dialog(`<h3>¿Guardar «${esc(folder.name)}» dentro de SONAVIA?</h3>
+      <p class="muted">Así no tendrás que volver a seleccionar ni dar permisos nunca más en este ${DEV.kind.toLowerCase()}. Los archivos se copian al espacio privado de la app y <b>no salen del dispositivo</b>.</p>
+      <p class="small">Ocupará <b>${fmtBytes(total)}</b>${sp ? ` · disponible para SONAVIA: <b>${fmtBytes(sp.free)}</b>` : ''}.</p>
+      <label class="setting" style="border:0"><span class="grow">Hacerlo siempre sin preguntar</span><span class="switch"><input type="checkbox" name="always"><span></span></span></label>
+      <div class="acts"><button class="btn pri" value="ok">Guardar en SONAVIA</button><button class="btn" value="">Ahora no</button></div>`);
+    const always = $('#dlgForm').always?.checked;
+    if (r !== 'ok') return;
+    if (always) { S.settings.keepCopy = 'always'; saveSettings(); }
+  }
+  if (sp && total > sp.free * 0.95) { toast(`No hay espacio suficiente: hacen falta ${fmtBytes(total)} y quedan ${fmtBytes(sp.free)}`); return; }
+  await navigator.storage?.persist?.().catch(() => { });
+  S.scanning++;
+  let done = 0, bytes = 0, fails = 0;
+  try {
+    for (const e of list) {
+      Scan.progress(`Guardando en SONAVIA ${done + 1}/${list.length} · ${fmtBytes(bytes)} de ${fmtBytes(total)}`);
+      try { await Copier.copy(opfsName(folder.id), e.path, e.file, p => Scan.progress(`Guardando en SONAVIA ${done + 1}/${list.length} · ${fmtBytes(bytes + p)} de ${fmtBytes(total)}`)); }
+      catch (err) { fails++; if (err.message === 'sin espacio') { toast('Se ha llenado el espacio disponible'); break; } }
+      done++; bytes += e.file.size;
+    }
+    if (done - fails > 0) {
+      folder.kind = 'internal'; folder.status = 'ok';
+      await DB.put('folders', folder);
+      toast(fails ? `Guardado con ${fails} errores` : `«${folder.name}» guardada en SONAVIA: ya no pedirá permisos`);
+    }
+  } finally { S.scanning--; if (!S.scanning) Scan.progress(null); updateBanner(); render(); }
+}
+async function linkInternal(f) {
+  try {
+    const d = await opfsDir(f.id);
+    for await (const e of walkHandle(d)) { const id = f.id + '::' + e.path; if (S.items.has(id)) S.files.set(id, e.handle); }
+    f.status = 'ok';
+  } catch (err) { console.warn('OPFS', err); f.status = 'off'; }
+}
+/* PC: el primer clic o tecla reactiva el permiso de las carpetas recordadas */
+function armAutoUnlock() {
+  if (!S.folders.some(f => f.kind === 'handle' && f.status !== 'ok')) return;
+  const h = ev => {
+    if (ev.target.closest?.('[data-act="unlock"]')) return; // ese botón ya lo hace
+    removeEventListener('pointerdown', h, true); removeEventListener('keydown', h, true);
+    unlockAll();
+  };
+  addEventListener('pointerdown', h, true); addEventListener('keydown', h, true);
+}
+
+/* --- App Android: carpetas con permiso permanente (Storage Access Framework) --- */
+class RemoteFile {
+  constructor(o) { this.url = o.url; this.size = o.size || 0; this.lastModified = o.mtime || 0; this.name = o.name; this.type = ''; }
+  slice(a = 0, b = this.size) {
+    const u = this.url, end = Math.min(b, this.size);
+    return { arrayBuffer: async () => {
+      if (end <= a) return new ArrayBuffer(0);
+      const r = await fetch(u, { headers: { Range: `bytes=${a}-${end - 1}` } });
+      return r.arrayBuffer();
+    } };
+  }
+  async blob() { return (await fetch(this.url)).blob(); }
+}
+const Native = {
+  n: 0, cb: new Map(),
+  call(fn, ...args) {
+    return new Promise(res => { const id = 'r' + (++this.n); this.cb.set(id, res); window.SonaviaAndroid[fn](...args, id); });
+  },
+  done(id, json) { const r = this.cb.get(id); this.cb.delete(id); if (r) r(json ? JSON.parse(json) : null); },
+};
+window.SonaviaNative = { done: (id, j) => Native.done(id, j) };
+async function addFolderAndroid() {
+  const r = await Native.call('pickFolder');
+  if (!r?.uri) return;
+  const id = 'A:' + r.uri;
+  let folder = S.folders.find(f => f.id === id);
+  if (!folder) { folder = { id, name: r.name || 'Carpeta', kind: 'android', uri: r.uri, device: DEV.kind, added: Date.now(), status: 'ok' }; S.folders.push(folder); }
+  folder.status = 'ok';
+  await DB.put('folders', folder);
+  render();
+  await scanAndroid(folder);
+}
+async function scanAndroid(f) {
+  if (!DEV.app) { f.status = 'off'; return; }
+  if (!window.SonaviaAndroid.hasFolder(f.uri)) { f.status = 'off'; updateBanner(); return; }
+  f.status = 'ok';
+  Scan.progress(`Leyendo ${f.name}…`);
+  const r = await Native.call('scanFolder', f.uri);
+  if (!r) { f.status = 'off'; Scan.progress(null); toast(`No se pudo leer «${f.name}»`); return; }
+  const tok = window.SonaviaAndroid.token();
+  const entries = r.files.map(x => ({ path: x.path, name: x.name, file: new RemoteFile({ url: `/media?t=${tok}&u=${encodeURIComponent(x.uri)}`, size: x.size, mtime: x.mtime, name: x.name }) }));
+  return Scan.run(f, entries, true);
+}
+
 async function scanFolder(f) {
+  if (f.kind === 'android') return scanAndroid(f);
   if (f.kind === 'handle') {
     if (!await ensurePerm(f, true)) return;
     return Scan.run(f, walkHandle(f.handle));
   }
+  if (f.kind === 'internal') { await linkInternal(f); toast(`«${f.name}» está guardada en SONAVIA. Para añadir más, vuelve a elegir la carpeta o los archivos.`); return; }
   toast(`Vuelve a seleccionar «${f.name}» para actualizarla`);
   return f.name === 'Archivos sueltos' ? addFilesInput() : addFolderInput();
 }
@@ -451,10 +587,12 @@ async function unlockAll() {
   updateBanner(); render();
 }
 async function removeFolder(f) {
-  if (!await confirmDlg(`¿Quitar «${f.name}» de SONAVIA?`, 'Los archivos no se borran de tu dispositivo; solo desaparecen de la biblioteca.')) return;
+  if (!await confirmDlg(`¿Quitar «${f.name}» de SONAVIA?`, f.kind === 'internal' ? 'Se borra la copia guardada dentro de SONAVIA y se libera su espacio. Tus archivos originales no se tocan.' : 'Los archivos no se borran de tu dispositivo; solo desaparecen de la biblioteca.')) return;
   const dels = [];
   for (const [id, it] of S.items) if (it.folderId === f.id) { S.items.delete(id); S.files.delete(id); dels.push(id); }
   await DB.bulk('items', [], dels); await DB.del('folders', f.id);
+  if (f.kind === 'android' && DEV.app) try { window.SonaviaAndroid.releaseFolder(f.uri); } catch { }
+  if (f.kind === 'internal') try { const root = await navigator.storage.getDirectory(); const lib = await root.getDirectoryHandle('biblioteca'); await lib.removeEntry(opfsName(f.id), { recursive: true }); } catch (e) { console.warn(e); }
   S.folders = S.folders.filter(x => x !== f);
   buildIndex(); updateBanner(); render();
 }
@@ -480,7 +618,7 @@ const Bg = {
 };
 async function probe(it) {
   let file; try { file = await getFile(it.id); } catch { return; }
-  const url = URL.createObjectURL(file);
+  const url = file instanceof RemoteFile ? file.url : URL.createObjectURL(file);
   const el = document.createElement(it.type === 'video' ? 'video' : 'audio');
   el.preload = 'metadata'; el.muted = true; el.playsInline = true;
   try {
@@ -504,12 +642,12 @@ async function probe(it) {
       }
     }
   } catch { it.probeFail = 1; }
-  finally { el.removeAttribute('src'); el.load(); URL.revokeObjectURL(url); }
+  finally { el.removeAttribute('src'); el.load(); if (url.startsWith('blob:')) URL.revokeObjectURL(url); }
 }
 async function getFile(id) {
   const v = S.files.get(id);
   if (!v) throw new Error('no disponible');
-  return v instanceof File ? v : v.getFile();
+  return (v instanceof File || v instanceof RemoteFile) ? v : v.getFile();
 }
 
 /* --- Índices derivados --- */
@@ -575,8 +713,9 @@ async function loadCur(autoplay = true) {
   savePos(true);
   const el = it.type === 'video' ? V : A, other = el === V ? A : V;
   other.pause(); other.removeAttribute('src'); other.load();
-  if (P.url) URL.revokeObjectURL(P.url);
-  P.url = URL.createObjectURL(file);
+  if (P.url?.startsWith('blob:')) URL.revokeObjectURL(P.url);
+  P.url = file instanceof RemoteFile ? file.url : URL.createObjectURL(file);
+  if (it.type === 'video') closeNow();
   P.el = el; P.cur = it;
   el.src = P.url;
   el.volume = S.settings.volume; el.muted = !!S.muted;
@@ -651,17 +790,53 @@ for (const el of [A, V]) {
   });
 }
 
+/* --- Pantalla «Reproduciendo» (holográfica, a pantalla completa) --- */
+function openNow() { if (!P.cur || P.cur.type === 'video') return; $('#nowView').hidden = false; renderNow(); }
+function closeNow() { const v = $('#nowView'); if (v && !v.hidden) { v.hidden = true; v.innerHTML = ''; } }
+function renderNow() {
+  const v = $('#nowView');
+  if (!v || v.hidden || !P.cur) return;
+  const it = P.cur, playing = P.el && !P.el.paused, img = it.cover || it.thumb, fav = isFav(it.id);
+  const nx = S.items.get(P.queue[P.i + 1]);
+  v.innerHTML = `<div class="nv-wrap">
+    <div class="nv-top"><button class="icon-btn" data-act="now-close" aria-label="Cerrar">${ico('chevron')}</button>
+      <div class="nv-head"><small>REPRODUCIENDO</small><b>${esc(it.album || it.artist || 'SONAVIA')}</b></div>
+      <button class="icon-btn" data-act="menu" data-id="${esc(it.id)}" aria-label="Más opciones">${ico('more')}</button></div>
+    <div class="nv-stage"><div class="nv-cover holo scan">${img ? `<img data-img="${esc(img)}" alt="">` : ''}${ico('music')}</div><div class="nv-beam"></div></div>
+    <div class="nv-info"><div class="grow"><h1>${esc(it.title)}</h1><div class="muted">${esc(it.artist || 'Artista desconocido')}</div></div>
+      <button class="holo fav ${fav ? 'on' : ''}" data-act="fav-cur" aria-label="Favorito">${ico(fav ? 'heart' : 'heartO')}</button></div>
+    <div><input type="range" id="nowSeek" min="0" max="1000" value="0" aria-label="Posición">
+      <div class="nv-times"><span id="nowCur">0:00</span><span id="nowDur">0:00</span></div></div>
+    <div class="nv-ctrl">
+      <button class="holo sm ${P.shuffle ? 'on' : ''}" data-act="shuffle" aria-label="Aleatorio">${ico('shuffle')}</button>
+      <button class="holo md" data-act="prev" aria-label="Anterior">${ico('prev')}</button>
+      <div class="nv-play"><button class="holo" data-act="toggle" aria-label="${playing ? 'Pausa' : 'Reproducir'}">${ico(playing ? 'pause' : 'play')}</button></div>
+      <button class="holo md" data-act="next" aria-label="Siguiente">${ico('next')}</button>
+      <button class="holo sm ${P.repeat !== 'off' ? 'on' : ''}" data-act="repeat" aria-label="Repetir">${ico(P.repeat === 'one' ? 'repeat1' : 'repeat')}</button></div>
+    ${nx ? `<button class="holo nv-next" data-act="now-queue">${artHTML(nx.cover || nx.thumb, 'xs', nx.type === 'video' ? 'video' : 'music')}
+      <span class="grow"><small class="muted">A continuación</small><b>${esc(nx.title)}${nx.artist ? ' · ' + esc(nx.artist) : ''}</b></span>${ico('queue')}</button>` : ''}
+  </div>`;
+  hydrate(v);
+  const ns = $('#nowSeek');
+  ns.addEventListener('input', () => { ns.dragging = true; ns.style.setProperty('--p', ns.value / 10 + '%'); });
+  ns.addEventListener('change', () => { ns.dragging = false; if (P.el?.duration) P.el.currentTime = ns.value / 1000 * P.el.duration; });
+  updateProgress();
+}
+
 function updateProgress() {
   const el = P.el; if (!el) return;
   const d = el.duration, c = el.currentTime;
   const seek = $('#seek');
   if (!seek.dragging) { const v = d ? (c / d) * 1000 : 0; seek.value = v; seek.style.setProperty('--p', v / 10 + '%'); }
   $('#plTime').textContent = `${fmt(c)} / ${fmt(d)}`;
+  const ns = $('#nowSeek');
+  if (ns && !ns.dragging) { const v = d ? (c / d) * 1000 : 0; ns.value = v; ns.style.setProperty('--p', v / 10 + '%'); $('#nowCur').textContent = fmt(c); $('#nowDur').textContent = fmt(d); }
   if ('mediaSession' in navigator && isFinite(d) && d > 0) { try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(c, d), playbackRate: el.playbackRate }); } catch { } }
 }
 function renderPlayer() {
   const it = P.cur, playing = P.el && !P.el.paused;
   $('#player').classList.toggle('empty', !it);
+  $('#player').classList.toggle('playing', !!playing);
   $('#plPlay').innerHTML = ico(playing ? 'pause' : 'play');
   $('#plPlay').title = playing ? 'Pausa' : 'Reproducir';
   $('#plShuffle').classList.toggle('on', P.shuffle);
@@ -681,6 +856,7 @@ function renderPlayer() {
     $('#vdTitle').textContent = it.title;
     document.title = `${playing ? '▶ ' : ''}${it.title} · SONAVIA`;
   }
+  renderNow();
   updateProgress();
 }
 function markPlaying() {
@@ -794,15 +970,15 @@ function route() {
 }
 const go = h => { if (location.hash !== h) location.hash = h; else render(); };
 const NAV = [
-  ['inicio', 'Inicio', 'home'], ['musica', 'Música', 'music'], ['videos', 'Vídeos', 'video'],
-  ['favoritos', 'Favoritos', 'heart'], ['historial', 'Historial', 'history'], ['ajustes', 'Configuración', 'settings'],
+  ['inicio', 'Inicio', 'home', 'orange'], ['musica', 'Música', 'music', 'orange'], ['videos', 'Vídeos', 'video', 'blue'],
+  ['favoritos', 'Favoritos', 'heart', 'pink'], ['historial', 'Historial', 'history', 'teal'], ['ajustes', 'Configuración', 'settings', 'violet'],
 ];
 function renderNav() {
   const r = route().name;
-  const act = n => (r === n || (n === 'ajustes' && r === 'asistente')) ? 'on' : '';
-  $('#sideNav').innerHTML = NAV.map(([k, l, i]) => `<a href="#/${k}" class="${act(k)}">${ico(i)}<span>${l}</span></a>`).join('');
-  $('#bottomNav').innerHTML = NAV.map(([k, l, i]) => `<a href="#/${k}" class="${act(k)}">${ico(i)}<span>${k === 'ajustes' ? 'Ajustes' : l}</span></a>`).join('');
-  $('#backBtn').classList.toggle('hide', route().parts.length < 2 && r !== 'buscar');
+  const act = n => (r === n || (n === 'ajustes' && (r === 'asistente' || r === 'ayuda'))) ? 'on' : '';
+  $('#sideNav').innerHTML = NAV.map(([k, l, i, c]) => `<a href="#/${k}" class="${act(k)}" style="--c:var(--${c})">${ico(i)}<span>${l}</span></a>`).join('');
+  $('#bottomNav').innerHTML = NAV.map(([k, l, i, c]) => `<a href="#/${k}" class="${act(k)}" style="--c:var(--${c})">${ico(i)}<span>${k === 'ajustes' ? 'Ajustes' : l}</span></a>`).join('');
+  $('#backBtn').classList.toggle('hide', route().parts.length < 2 && !['buscar', 'ayuda', 'asistente'].includes(r));
   const n = S.items.size;
   $('#sideFoot').innerHTML = `${DEV.kind} · ${n} archivo${n === 1 ? '' : 's'}<br>Todo se queda en este dispositivo.<br><span class="copy">2026 (C) Xavier Z.P.</span>`;
 }
@@ -812,8 +988,9 @@ function render() {
   if (!S.ix) buildIndex();
   renderNav();
   const r = route(), main = $('#main');
+  document.body.dataset.sec = r.name;
   S.lists = { queue: P.queue };
-  const views = { inicio: vHome, musica: vMusic, videos: vVideos, favoritos: vFavs, historial: vHistory, ajustes: vSettings, asistente: vSetup, buscar: vSearch };
+  const views = { inicio: vHome, musica: vMusic, videos: vVideos, favoritos: vFavs, historial: vHistory, ajustes: vSettings, asistente: vSetup, buscar: vSearch, ayuda: vHelp };
   const html = (views[r.name] || vHome)(r);
   main.innerHTML = html;
   hydrate(main); markPlaying();
@@ -903,7 +1080,11 @@ const head = (t, extra = '') => `<h1>${esc(t)}</h1>${extra}`;
 function vHome() {
   if (!S.items.size) return head(saludo()) + emptyLibrary();
   const { songs, videos, albums, artists } = S.ix;
-  let h = head(saludo());
+  let h = head(saludo()) + `<div class="tiles">
+    <a class="tile" href="#/musica" style="--c:var(--orange)"><span class="ring">${ico('music')}</span><span><b>Música</b><small>${songs.length} canciones</small></span></a>
+    <a class="tile" href="#/videos" style="--c:var(--blue)"><span class="ring">${ico('video')}</span><span><b>Vídeos</b><small>${videos.length} vídeos</small></span></a>
+    <a class="tile" href="#/favoritos" style="--c:var(--pink)"><span class="ring">${ico('heart')}</span><span><b>Favoritos</b><small>${S.user.favorites.length} guardados</small></span></a>
+    <a class="tile" href="#/historial" style="--c:var(--teal)"><span class="ring">${ico('history')}</span><span><b>Historial</b><small>Lo último que viste</small></span></a></div>`;
   // Continuar viendo
   const cont = Object.keys(S.user.positions).map(id => S.items.get(id)).filter(it => it && it.type === 'video')
     .sort((a, b) => histTime(b.id) - histTime(a.id)).slice(0, 12);
@@ -927,7 +1108,7 @@ function vHome() {
   if (newVideos.length) h += `<h2>Últimos vídeos añadidos <a class="more" href="#/videos">Ver todo</a></h2>` + videoCards(newVideos, true);
   const newSongs = [...songs].sort((a, b) => b.added - a.added).slice(0, 8);
   if (newSongs.length) h += `<h2>Últimas canciones añadidas</h2>` + songRows(newSongs);
-  h += `<p class="dim small" style="margin-top:30px">${songs.length} canciones · ${albums.size} álbumes · ${artists.size} artistas · ${videos.length} vídeos</p>`;
+  h += `<p class="dim small" style="margin-top:30px">${songs.length} canciones · ${albums.size} álbumes · ${artists.size} artistas · ${videos.length} vídeos</p><p class="dim small" style="text-align:center;margin-top:24px">SONAVIA · Sonido, imagen y libertad. · 2026 (C) Xavier Z.P.</p>`;
   return h;
 }
 function saludo() {
@@ -1121,13 +1302,14 @@ function vSearch(r) {
 
 /* --------------------- Asistente inicial de carpetas -------------------- */
 function deviceTips() {
-  if (DEV.os === 'android') return { where: 'Music, Movies, Download o DCIM/Camera (memoria interna o tarjeta SD)', note: DEV.dirPicker ? 'Android te pedirá permiso para la carpeta elegida.' : 'Android abrirá su selector; si no deja elegir carpetas, usa «Elegir archivos» y marca varios a la vez.' };
-  if (DEV.ios) return { where: 'la app Archivos: «En mi iPhone/iPad», iCloud Drive o una memoria USB', note: 'iOS/iPadOS no permite elegir carpetas completas desde el navegador: selecciona los archivos (puedes marcar todos los de una carpeta). Tendrás que volver a elegirlos cada vez que se cierre la app; la biblioteca, favoritos y posiciones sí se conservan.' };
+  if (DEV.app) return { where: 'Music, Movies, Download, DCIM o tu tarjeta SD', note: 'Android te pide permiso una sola vez por carpeta y SONAVIA lo recuerda para siempre. Sin copias: los archivos se reproducen desde donde están.' };
+  if (DEV.os === 'android') return { where: 'Music, Movies, Download o DCIM/Camera (memoria interna o tarjeta SD)', note: 'Después de elegirlos, pulsa «Guardar en SONAVIA»: se quedan dentro de la app y no volverá a pedir permisos.' };
+  if (DEV.ios) return { where: 'la app Archivos: «En mi iPhone/iPad», iCloud Drive o una memoria USB', note: 'iOS/iPadOS no deja elegir carpetas completas desde una web: selecciona los archivos (puedes marcar todos los de una carpeta). Después elige «Guardar en SONAVIA» y no tendrás que volver a seleccionarlos ni dar permisos.' };
   return { where: 'Música, Vídeos y Descargas (por ejemplo Descargas/Música y Descargas/Vídeos)', note: DEV.dirPicker ? 'Si instalas SONAVIA como aplicación, Chrome/Edge pueden recordar el permiso («Permitir en cada visita»).' : 'Este navegador no permite recordar carpetas. Usa Chrome o Edge para que SONAVIA las recuerde entre sesiones.' };
 }
 function capChips() {
   const c = [
-    [DEV.dirPicker, 'Acceso a carpetas recordado'], [DEV.webkitDir || DEV.dirPicker, 'Selección de carpeta'],
+    [DEV.dirPicker || DEV.app, 'Acceso a carpetas recordado'], [DEV.webkitDir || DEV.dirPicker || DEV.app, 'Selección de carpeta'],
     [true, 'Selección de archivos'], ['serviceWorker' in navigator, 'Funciona sin conexión'], [DEV.standalone, 'Instalada como app'],
   ];
   return `<div class="caps">${c.map(([ok, l]) => `<span class="status ${ok ? 'ok' : 'off'}">${ok ? '✓' : '✕'} ${l}</span>`).join('')}</div>`;
@@ -1136,16 +1318,20 @@ function folderRows(compact) {
   if (!S.folders.length) return '<p class="muted">Todavía no hay carpetas en este dispositivo.</p>';
   return S.folders.map(f => {
     const n = [...S.items.values()].filter(i => i.folderId === f.id).length;
-    const st = f.kind === 'handle' ? (f.status === 'ok' ? ['ok', 'Conectada'] : ['lock', 'Necesita permiso']) : (f.status === 'ok' ? ['ok', 'Conectada (esta sesión)'] : ['off', 'Volver a seleccionar']);
-    return `<div class="folder">${ico(f.kind === 'handle' ? 'folder' : 'files')}
-      <div class="grow"><b>${esc(f.name)}</b><div class="small muted">${n} archivos · ${f.kind === 'handle' ? 'carpeta recordada' : 'selección de archivos'}${f.scanned ? ' · actualizada ' + new Date(f.scanned).toLocaleDateString('es-ES') : ''}</div></div>
+    const st = f.kind === 'android' ? (f.status === 'ok' ? ['ok', 'Conectada · permiso permanente'] : ['off', 'Sin acceso']) : f.kind === 'internal' ? (f.status === 'ok' ? ['ok', 'Guardada en SONAVIA · sin permisos'] : ['off', 'Copia no disponible'])
+      : f.kind === 'handle' ? (f.status === 'ok' ? ['ok', 'Conectada'] : ['lock', 'Necesita permiso']) : (f.status === 'ok' ? ['ok', 'Conectada (esta sesión)'] : ['off', 'Volver a seleccionar']);
+    const kindTxt = f.kind === 'android' ? 'carpeta del dispositivo' : f.kind === 'internal' ? 'copia dentro de SONAVIA' : f.kind === 'handle' ? 'carpeta recordada' : 'selección de archivos';
+    return `<div class="folder">${ico(f.kind === 'internal' ? 'download' : f.kind === 'handle' ? 'folder' : 'files')}
+      <div class="grow"><b>${esc(f.name)}</b><div class="small muted">${n} archivos · ${kindTxt}${f.scanned ? ' · actualizada ' + new Date(f.scanned).toLocaleDateString('es-ES') : ''}</div></div>
       <span class="status ${st[0]}">${st[1]}</span>
-      ${f.status !== 'ok' ? `<button class="btn" data-act="reconnect" data-id="${esc(f.id)}">${ico(f.kind === 'handle' ? 'lock' : 'folder')}${f.kind === 'handle' ? 'Dar permiso' : 'Seleccionar'}</button>` : ''}
+      ${f.kind === 'session' && OPFS_OK ? `<button class="btn" data-act="keep-copy" data-id="${esc(f.id)}" title="No volver a pedir permisos">${ico('download')}Guardar en SONAVIA</button>` : ''}
+      ${f.status !== 'ok' && f.kind !== 'internal' ? `<button class="btn" data-act="reconnect" data-id="${esc(f.id)}">${ico(f.kind === 'handle' ? 'lock' : 'folder')}${f.kind === 'handle' ? 'Dar permiso' : 'Seleccionar'}</button>` : ''}
       ${!compact ? `<button class="icon-btn" data-act="rescan" data-id="${esc(f.id)}" title="Volver a escanear">${ico('refresh')}</button>
       <button class="icon-btn" data-act="rm-folder" data-id="${esc(f.id)}" title="Quitar">${ico('trash')}</button>` : ''}</div>`;
   }).join('');
 }
 function addButtons() {
+  if (DEV.app) return `<div class="btn-row"><button class="btn pri" data-act="add-folder">${ico('folder')}Añadir carpeta</button></div>`;
   return `<div class="btn-row">
     ${DEV.dirPicker ? `<button class="btn pri" data-act="add-folder">${ico('folder')}Añadir carpeta</button>`
       : DEV.webkitDir ? `<button class="btn pri" data-act="add-dir-input">${ico('folder')}Elegir carpeta</button>` : ''}
@@ -1161,10 +1347,82 @@ function vSetup() {
     <li>Pulsa <b>${DEV.dirPicker ? 'Añadir carpeta' : DEV.webkitDir ? 'Elegir carpeta' : 'Elegir archivos'}</b> y busca ${esc(t.where)}.</li>
     <li>Repite con cada carpeta que quieras (música y vídeo pueden ir juntas o separadas; SONAVIA las distingue).</li>
     <li>Espera a que termine el análisis: se leen títulos, artistas, carátulas, duraciones y miniaturas.</li></ol>
-    <p class="small muted">${esc(t.note)}</p>${addButtons()}</div>
+    <div class="setup-cards">${DEV.app || DEV.dirPicker
+      ? `<button class="tile" data-act="add-folder" style="--c:var(--orange)"><span class="ring">${ico('music')}</span><span><b>Carpeta de música</b><small>Toca para elegirla</small></span></button>
+         <button class="tile" data-act="add-folder" style="--c:var(--blue)"><span class="ring">${ico('video')}</span><span><b>Carpeta de vídeos</b><small>Toca para elegirla</small></span></button>`
+      : `<button class="tile" data-act="${DEV.webkitDir ? 'add-dir-input' : 'add-files'}" style="--c:var(--orange)"><span class="ring">${ico('folder')}</span><span><b>${DEV.webkitDir ? 'Elegir carpeta' : 'Elegir archivos'}</b><small>Música y vídeos</small></span></button>
+         <button class="tile" data-act="add-files" style="--c:var(--blue)"><span class="ring">${ico('files')}</span><span><b>Elegir archivos</b><small>Uno o varios</small></span></button>`}</div>
+    <div class="shield">${ico('lock')}<div class="small"><b>${DEV.app || DEV.dirPicker ? 'Un solo permiso.' : 'Tus archivos no salen de aquí.'}</b> ${esc(t.note)}</div></div></div>
   <div class="panel"><h3>${ico('files')}Carpetas de este ${DEV.kind.toLowerCase()}</h3>${folderRows(true)}</div>
   ${S.items.size ? `<div class="btn-row"><a class="btn pri" href="#/inicio">${ico('check')}Ir a mi biblioteca</a></div>` : ''}
   <p class="small dim" style="margin-top:24px;text-align:center">SONAVIA · 2026 (C) Xavier Z.P.</p>`;
+}
+
+/* -------------------------------- Ayuda --------------------------------- */
+function vHelp() {
+  const b = (icon, label, c = 'var(--sec)') => `<span class="demo holo" style="--c:${c}">${icon ? ico(icon) : ''}${label ? `<span>${label}</span>` : ''}</span>`;
+  const round = (icon, c = 'var(--sec)', big) => `<span class="demo-r holo${big ? ' big' : ''}" style="--c:${c}">${ico(icon)}</span>`;
+  const arrow = `<span class="arrow">›</span>`;
+  const card = (id, c, icon, title, steps, extra = '') => `<section class="help-card" id="h-${id}" style="--c:${c}">
+      <header><span class="ring">${ico(icon)}</span><h3>${title}</h3></header>
+      <ol class="hsteps">${steps.map(([visual, text]) => `<li><div class="hv">${visual}</div><p>${text}</p></li>`).join('')}</ol>${extra}</section>`;
+  const addLabel = DEV.app || DEV.dirPicker ? 'Añadir carpeta' : DEV.webkitDir ? 'Elegir carpeta' : 'Elegir archivos';
+  const topics = [['carpetas', 'Tus carpetas', 'folder', 'var(--violet)'], ['musica', 'Música', 'music', 'var(--orange)'], ['videos', 'Vídeos', 'video', 'var(--blue)'],
+    ['controles', 'Controles', 'play', 'var(--orange)'], ['favoritos', 'Favoritos y listas', 'heart', 'var(--pink)'], ['buscar', 'Buscar', 'search', 'var(--amber)'],
+    ['historial', 'Historial', 'history', 'var(--teal)'], ['usuarios', 'Usuarios', 'user', 'var(--violet)'], ['instalar', 'Instalar y actualizar', 'download', 'var(--teal)'], ['privacidad', 'Privacidad', 'shield', 'var(--teal)']];
+  return head('Ayuda') + `<p class="muted">Toca un tema. Cada paso muestra el botón que tienes que pulsar.</p>
+  <div class="help-topics">${topics.map(([id, l, i, c]) => `<a class="chip on" href="#/ayuda" data-act="help-go" data-id="${id}" style="--c:${c}">${ico(i)}${l}</a>`).join('')}</div>
+  ${card('carpetas', 'var(--violet)', 'folder', '1 · Añade tus carpetas (solo la primera vez)', [
+    [b('settings', 'Configuración', 'var(--violet)'), 'Abre <b>Configuración</b> en el menú.'],
+    [b('folder', addLabel, 'var(--violet)'), `Pulsa <b>${addLabel}</b>.`],
+    [`${b('music', 'Music')}${arrow}${b('check', 'Usar esta carpeta', 'var(--teal)')}`, 'Elige la carpeta donde tienes la música o los vídeos y confirma.'],
+    [b('refresh', 'Analizando…', 'var(--violet)'), 'Espera unos segundos: SONAVIA lee títulos, carátulas y miniaturas.'],
+  ], `<div class="shield small">${ico('shield')}<div><b>${DEV.app ? 'Un permiso por carpeta, una sola vez.' : 'Tus archivos no se mueven.'}</b> ${DEV.app ? 'Android lo recuerda para siempre.' : DEV.ios ? 'En iPhone/iPad, si cierras la app, vuelve a elegir los archivos (o usa «Guardar en SONAVIA»).' : 'Si el navegador lo pregunta al volver, elige «Permitir en cada visita».'}</div></div>`)}
+  ${card('musica', 'var(--orange)', 'music', '2 · Escuchar música', [
+    [b('music', 'Música', 'var(--orange)'), 'Entra en <b>Música</b>.'],
+    [`${b('', 'Artistas', 'var(--orange)')}${b('', 'Álbumes', 'var(--orange)')}${b('', 'Canciones', 'var(--orange)')}`, 'Elige cómo quieres verla: por artistas, álbumes, canciones o tus listas.'],
+    [round('play', 'var(--orange)'), 'Toca una canción o el botón <b>▶</b> de un álbum. Suena al momento.'],
+    [`<span class="demo-bar">${ico('music')}<span>Canción · Artista</span>${round('pause', 'var(--orange)')}</span>`, 'Abajo aparece el <b>mini reproductor</b>. Tócalo para abrir la pantalla completa.'],
+  ])}
+  ${card('videos', 'var(--blue)', 'video', '3 · Ver vídeos', [
+    [b('video', 'Vídeos', 'var(--blue)'), 'Entra en <b>Vídeos</b>.'],
+    [`${b('', 'Películas', 'var(--violet)')}${b('', 'Personales', 'var(--teal)')}${b('', 'Documentales', 'var(--amber)')}`, 'Filtra por tipo. Las <b>Colecciones</b> son tus subcarpetas.'],
+    [`${round('pip', 'var(--blue)')}${round('full', 'var(--blue)')}${round('close', 'var(--blue)')}`, 'Mientras ves un vídeo: <b>minimizar</b> (sigue en una ventanita), <b>pantalla completa</b> o <b>cerrar</b>.'],
+    [`<span class="demo-prog"><i></i></span>`, 'Si lo dejas a medias, en <b>Inicio › Continuar viendo</b> sigue justo donde lo dejaste.'],
+  ])}
+  ${card('controles', 'var(--orange)', 'play', '4 · Los botones del reproductor', [], `<div class="ctrl-legend">
+      <div>${round('shuffle', 'var(--teal)')}<small>Aleatorio</small></div>
+      <div>${round('prev', 'var(--neutral)')}<small>Anterior</small></div>
+      <div>${round('play', 'var(--orange)', true)}<small>Reproducir / Pausa</small></div>
+      <div>${round('next', 'var(--neutral)')}<small>Siguiente</small></div>
+      <div>${round('repeat', 'var(--violet)')}<small>Repetir: 1 toque todo, 2 toques una</small></div>
+      <div>${round('queue', 'var(--neutral)')}<small>Cola: lo que suena después</small></div>
+    </div>${DEV.desktop ? `<p class="small muted">Teclado: <span class="kbd">Espacio</span> pausa · <span class="kbd">← →</span> ±10 s · <span class="kbd">N</span>/<span class="kbd">P</span> siguiente/anterior · <span class="kbd">F</span> pantalla completa · <span class="kbd">/</span> buscar</p>` : ''}`)}
+  ${card('favoritos', 'var(--pink)', 'heart', '5 · Favoritos y listas', [
+    [round('heart', 'var(--pink)'), 'Toca el <b>corazón</b> para guardar una canción o un vídeo en <b>Favoritos</b>.'],
+    [round('more', 'var(--neutral)'), 'Toca <b>⋮</b> en cualquier canción o vídeo para ver más opciones.'],
+    [`${b('list', 'Añadir a una lista…', 'var(--pink)')}${arrow}${b('plus', 'Nueva lista', 'var(--pink)')}`, 'Crea tus listas y añade lo que quieras. Están en <b>Música › Listas</b>.'],
+  ])}
+  ${card('buscar', 'var(--amber)', 'search', '6 · Buscar', [
+    [`<span class="demo-search">${ico('search')}<span>queen…</span></span>`, 'Escribe arriba el nombre de un artista, álbum, canción o vídeo. Los resultados salen mientras escribes.'],
+  ])}
+  ${card('historial', 'var(--teal)', 'history', '7 · Historial', [
+    [b('history', 'Historial', 'var(--teal)'), 'Mira lo último que has escuchado o visto, ordenado por días.'],
+    [b('trash', 'Borrar historial', '255,92,108'), 'Puedes borrarlo cuando quieras.'],
+  ])}
+  ${card('usuarios', 'var(--violet)', 'user', '8 · Varios usuarios', [
+    [`<span class="avatar demo-av">X</span>`, 'Toca tu inicial, arriba a la derecha.'],
+    [b('plus', 'Añadir usuario…', 'var(--violet)'), 'Cada persona tiene sus favoritos, listas e historial en este dispositivo.'],
+  ])}
+  ${card('instalar', 'var(--teal)', 'download', '9 · Instalar y actualizar', [
+    [b('download', 'Android: SONAVIA.apk', 'var(--teal)'), 'En Android, descarga <b>SONAVIA.apk</b> desde GitHub y ábrelo. Si lo pide, permite «instalar apps de esta fuente».'],
+    [b('share', 'Compartir › Pantalla de inicio', 'var(--blue)'), 'En iPhone/iPad, abre el enlace en Safari y añádela a la pantalla de inicio.'],
+    [b('refresh', 'Actualización automática', 'var(--teal)'), 'La versión web se actualiza sola. En Android, instala el APK nuevo encima: no se pierde nada.'],
+  ])}
+  ${card('privacidad', 'var(--teal)', 'shield', '10 · Tu privacidad', [
+    [round('shield', 'var(--teal)'), 'Tu música y tus vídeos <b>nunca salen del dispositivo</b>. No hay cuentas, ni nube, ni anuncios.'],
+  ])}
+  <p class="dim small" style="text-align:center;margin-top:28px">SONAVIA · Sonido, imagen y libertad. · 2026 (C) Xavier Z.P.</p>`;
 }
 
 /* ----------------------------- Configuración ---------------------------- */
@@ -1183,6 +1441,7 @@ function vSettings() {
      <span class="switch"><input type="checkbox" data-set="${k}" ${st[k] ? 'checked' : ''}><span></span></span></label>`;
   const totalSize = [...S.items.values()].reduce((s, i) => s + (i.size || 0), 0);
   return head('Configuración') + `
+  <a class="tile help-tile" href="#/ayuda" style="--c:var(--violet)"><span class="ring">${ico('help')}</span><span><b>Ayuda</b><small>Aprende a usar SONAVIA en un minuto, paso a paso</small></span></a>
   <div class="panel"><h3>${ico('user')}Usuarios</h3>
     <p class="small muted">Cada usuario tiene sus propios favoritos, listas, historial y puntos de reanudación en este dispositivo.</p>
     ${S.profiles.map(p => `<div class="folder"><span class="avatar" style="background:${p.color};margin:0;display:flex;align-items:center;justify-content:center">${esc(p.name.charAt(0).toUpperCase())}</span>
@@ -1195,6 +1454,12 @@ function vSettings() {
   <div class="panel"><h3>${ico('folder')}Carpetas</h3>${folderRows(false)}${addButtons()}
     <div class="btn-row"><a class="btn" href="#/asistente">Asistente de carpetas</a>
     <button class="btn" data-act="rescan-all">${ico('refresh')}Actualizar todas</button></div></div>
+
+  <div class="panel"><h3>${ico('lock')}Permisos</h3>
+    <p class="small muted">Los permisos los pide el navegador, no SONAVIA: trata la app como una web y no puede saber que tus archivos nunca salen del dispositivo. SONAVIA solo pide <b>lectura</b>.</p>
+    <div class="setting"><div class="grow">Guardar copia dentro de SONAVIA<div class="small muted">Recomendado en móvil y tablet: la música y los vídeos se guardan en el espacio privado de la app y no vuelve a pedir permisos nunca. Ocupa espacio en el dispositivo.</div></div>
+      <select data-set="keepCopy">${[['ask', 'Preguntar'], ['always', 'Siempre'], ['never', 'Nunca']].map(([v, l]) => `<option value="${v}" ${st.keepCopy === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    ${DEV.dirPicker ? `<div class="setting"><div class="grow">En ordenador (Chrome/Edge)<div class="small muted">Instala SONAVIA y, cuando lo pregunte, elige «Permitir en cada visita». Mejor aún: añade una sola carpeta que contenga Música y Vídeos, así solo hay un permiso.</div></div></div>` : ''}</div>
 
   <div class="panel"><h3>${ico('download')}Almacenamiento</h3>
     <div class="setting"><div class="grow">Tu biblioteca<div class="small muted">${S.ix?.songs.length || 0} canciones, ${S.ix?.videos.length || 0} vídeos · ${fmtBytes(totalSize)} en tus carpetas (no se copian)</div></div></div>
@@ -1220,7 +1485,7 @@ function vSettings() {
   <div class="panel"><h3>${ico(DEV.icon)}Este dispositivo</h3>
     <p class="small muted">${DEV.kind} · ${esc(DEV.os)} · ${DEV.standalone ? 'instalada como aplicación' : 'abierta en el navegador'}</p>${capChips()}
     ${S.installEvt ? `<div class="btn-row"><button class="btn pri" data-act="install">${ico('download')}Instalar SONAVIA</button></div>` : (!DEV.standalone ? `<p class="small muted">Para instalarla: ${installHint()}</p>` : '')}
-    <p class="small dim">SONAVIA · Sonido, imagen y libertad. · v1.1<br>2026 (C) Xavier Z.P. Todos los derechos reservados.</p></div>`;
+    <p class="small dim">SONAVIA · Sonido, imagen y libertad. · v2.0<br>2026 (C) Xavier Z.P. Todos los derechos reservados.</p></div>`;
 }
 
 /* ===================== Diálogos, menús y avisos ======================== */
@@ -1257,9 +1522,12 @@ async function askReconnect(it) {
   const f = S.folders.find(f => f.id === it.folderId);
   if (!f) return toast('Archivo no disponible');
   if (f.kind === 'handle') {
-    if (await confirmDlg(`«${f.name}» necesita permiso`, 'El navegador pide confirmar de nuevo el acceso a esta carpeta.') && await ensurePerm(f, true)) {
-      await Scan.run(f, walkHandle(f.handle)); updateBanner();
-    }
+    if (await ensurePerm(f, true)) { await Scan.run(f, walkHandle(f.handle)); updateBanner(); }
+    else toast('Sin permiso no se puede abrir. Elige «Permitir en cada visita» para no volver a verlo.');
+  } else if (f.kind === 'android') {
+    if (window.SonaviaAndroid?.hasFolder(f.uri)) await scanAndroid(f); else if (await confirmDlg(`Vuelve a elegir «${f.name}»`, 'Android ha retirado el permiso de esta carpeta.')) await addFolderAndroid();
+  } else if (f.kind === 'internal') {
+    await linkInternal(f); if (f.status !== 'ok') toast('La copia guardada no está disponible; vuelve a añadir la carpeta.');
   } else if (await confirmDlg(`Vuelve a seleccionar «${f.name}»`, DEV.ios ? 'En iPhone/iPad hay que elegir de nuevo los archivos cada vez que se abre la app. Tu biblioteca, favoritos y posiciones se mantienen.' : 'Por seguridad, el navegador no recuerda esta selección entre sesiones.')) {
     f.name === 'Archivos sueltos' || !DEV.webkitDir ? addFilesInput() : addFolderInput();
   }
@@ -1385,8 +1653,11 @@ document.addEventListener('click', async e => {
       if (e.target.closest('#plFav')) return;
       if (!P.cur) return;
       if (P.cur.type === 'video') return showVideo('expanded');
-      if (matchMedia('(max-width:899px)').matches) { document.body.classList.toggle('now'); return; }
+      return openNow();
       return go('#/musica/album/' + enc(norm(P.cur.albumArtist || P.cur.artist || 'Artista desconocido') + '|' + norm(P.cur.album || 'Sin álbum')));
+    case 'now-close': return closeNow();
+    case 'now-queue': { closeNow(); const q = $('#queuePanel'); q.hidden = false; return renderQueue(); }
+    case 'help-go': e.preventDefault(); return document.getElementById('h-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     case 'vd-mini': return showVideo('mini');
     case 'vd-expand': return showVideo('expanded');
     case 'vd-full': return fullscreen();
@@ -1395,9 +1666,10 @@ document.addEventListener('click', async e => {
     case 'add-dir-input': return addFolderInput();
     case 'add-files': return addFilesInput();
     case 'unlock': return unlockAll();
-    case 'reconnect': { const f = S.folders.find(f => f.id === id); if (!f) return; if (f.kind === 'handle') { if (await ensurePerm(f, true)) await Scan.run(f, walkHandle(f.handle)); updateBanner(); return render(); } return f.name === 'Archivos sueltos' || !DEV.webkitDir ? addFilesInput() : addFolderInput(); }
+    case 'reconnect': { const f = S.folders.find(f => f.id === id); if (!f) return; if (f.kind === 'android') { if (window.SonaviaAndroid?.hasFolder(f.uri)) await scanAndroid(f); else await addFolderAndroid(); updateBanner(); return render(); } if (f.kind === 'handle') { if (await ensurePerm(f, true)) await Scan.run(f, walkHandle(f.handle)); updateBanner(); return render(); } return f.name === 'Archivos sueltos' || !DEV.webkitDir ? addFilesInput() : addFolderInput(); }
     case 'rescan': { const f = S.folders.find(f => f.id === id); return f && scanFolder(f); }
     case 'rescan-all': for (const f of S.folders.filter(f => f.kind === 'handle')) await scanFolder(f); return;
+    case 'keep-copy': { S.settings.keepCopy = 'always'; saveSettings(); toast('Vuelve a seleccionar la carpeta: se guardará dentro de SONAVIA'); const f = S.folders.find(f => f.id === id); return f?.name === 'Archivos sueltos' || !DEV.webkitDir ? addFilesInput() : addFolderInput(); }
     case 'rm-folder': { const f = S.folders.find(f => f.id === id); return f && removeFolder(f); }
     case 'persist': await navigator.storage?.persist?.(); return loadStorageInfo();
     case 'clear-images':
@@ -1425,7 +1697,7 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', e => {
   const k = e.target.dataset?.set; if (!k) return;
-  const v = e.target.type === 'checkbox' ? e.target.checked : +e.target.value;
+  const v = e.target.type === 'checkbox' ? e.target.checked : isNaN(+e.target.value) ? e.target.value : +e.target.value;
   S.settings[k] = v; saveSettings();
   if (k === 'speed' && P.cur?.type === 'video') V.playbackRate = v;
   if (k === 'thumbs' && v) Bg.run();
@@ -1450,7 +1722,7 @@ seek.addEventListener('change', () => { seek.dragging = false; if (P.el?.duratio
 $('#volume').addEventListener('input', e => { S.settings.volume = e.target.value / 100; if (P.el) P.el.volume = S.settings.volume; S.muted = false; if (P.el) P.el.muted = false; renderPlayer(); });
 $('#volume').addEventListener('change', saveSettings);
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeMenu(); $('#queuePanel').hidden = true; document.body.classList.remove('now'); if (dock() === 'expanded') showVideo('mini'); return; }
+  if (e.key === 'Escape') { closeMenu(); $('#queuePanel').hidden = true; closeNow(); if (dock() === 'expanded') showVideo('mini'); return; }
   if (e.target.matches('input,select,textarea') || $('#dlg').open) return;
   if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
   else if (e.key === 'ArrowRight' && P.el) P.el.currentTime += e.shiftKey ? 30 : 10;
@@ -1460,7 +1732,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'm') { S.muted = !S.muted; if (P.el) P.el.muted = S.muted; renderPlayer(); }
   else if (e.key === '/') { e.preventDefault(); $('#searchInput').focus(); }
 });
-window.addEventListener('hashchange', () => { closeMenu(); document.body.classList.remove('now'); if (dock() === 'expanded' && P.cur?.type === 'video') showVideo('mini'); render(); $('#main').scrollTop = 0; });
+window.addEventListener('hashchange', () => { closeMenu(); closeNow(); if (dock() === 'expanded' && P.cur?.type === 'video') showVideo('mini'); render(); $('#main').scrollTop = 0; });
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; updateInstallBanner(); if (route().name === 'ajustes') render(); });
 window.addEventListener('appinstalled', () => { S.installEvt = null; $('#installBanner').hidden = true; });
 window.addEventListener('pagehide', () => savePos(true));
@@ -1493,12 +1765,12 @@ function updateBanner() {
   if (locked.length) {
     b.hidden = false;
     b.innerHTML = `${ico('lock')}<div class="grow"><b>${locked.length === 1 ? `«${esc(locked[0].name)}» necesita` : `${locked.length} carpetas necesitan`} permiso de nuevo.</b>
-      <div class="small muted">El navegador pide confirmarlo al volver a abrir SONAVIA. Instalada como app puedes elegir «Permitir en cada visita».</div></div>
+      <div class="small muted">Es una norma del navegador, no de SONAVIA. Toca en cualquier sitio y elige <b>«Permitir en cada visita»</b>: no volverá a preguntarlo.</div></div>
       <button class="btn pri" data-act="unlock">Reactivar acceso</button>`;
   } else if (offline.length) {
     b.hidden = false;
     b.innerHTML = `${ico('folder')}<div class="grow"><b>${offline.map(f => '«' + esc(f.name) + '»').join(', ')}: vuelve a seleccionar para reproducir.</b>
-      <div class="small muted">Tu biblioteca, favoritos y posiciones están guardados; solo falta volver a dar acceso a los archivos.</div></div>
+      <div class="small muted">Tu biblioteca y favoritos están guardados. ${OPFS_OK ? 'Al seleccionarla, elige «Guardar en SONAVIA» y no tendrás que volver a hacerlo.' : 'Solo falta volver a dar acceso a los archivos.'}</div></div>
       <button class="btn pri" data-act="reconnect" data-id="${esc(offline[0].id)}">Seleccionar</button>`;
   } else b.hidden = true;
 }
@@ -1520,12 +1792,15 @@ function updateBanner() {
   for (const it of await DB.all('items')) S.items.set(it.id, it);
   buildIndex();
   for (const f of S.folders) if (f.kind === 'session') f.status = 'off';
+  await Promise.all(S.folders.filter(f => f.kind === 'internal').map(linkInternal));
+  for (const f of S.folders.filter(f => f.kind === 'android')) f.status = DEV.app && window.SonaviaAndroid.hasFolder(f.uri) ? 'ok' : 'off';
   await Promise.all(S.folders.filter(f => f.kind === 'handle').map(f => ensurePerm(f, false)));
-  updateBanner(); updateInstallBanner();
+  updateBanner(); updateInstallBanner(); armAutoUnlock();
   if (!S.folders.length && !location.hash) location.hash = '#/asistente';
   render(); renderPlayer();
   // reescaneo silencioso de carpetas con permiso (solo procesa lo nuevo o cambiado)
   for (const f of S.folders.filter(f => f.kind === 'handle' && f.status === 'ok')) await Scan.run(f, walkHandle(f.handle));
+  for (const f of S.folders.filter(f => f.kind === 'android' && f.status === 'ok')) await scanAndroid(f);
   Bg.run();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
 })();
